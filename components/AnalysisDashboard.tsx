@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from "@/lib/supabase" // Ensure this path is correct for your setup
 import { 
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area 
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area
 } from 'recharts';
-import { Clock, CheckCircle, BarChart3, Search, Calendar, MessageSquare, TrendingUp, Archive, Timer } from 'lucide-react';
+import { Clock, CheckCircle, BarChart3, Search, Calendar, MessageSquare, TrendingUp, Archive, Timer, FileSpreadsheet, FileText } from 'lucide-react';
 import { MessageViewer } from './MessageViewer';
+import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 // Helper function to format time (hours, minutes, seconds)
 function formatTime(dateString: string): string {
@@ -205,6 +208,78 @@ const fetchAnalysisData = async () => {
     setViewerOpen(true);
   };
 
+  // Export to Excel function
+  const handleExportToExcel = () => {
+    const exportData = filteredArchive.map(msg => ({
+      'Timestamp': msg.replied_at ? new Date(msg.replied_at).toLocaleString() : new Date(msg.received_at).toLocaleString(),
+      'Platform': msg.platform || 'N/A',
+      'Assigned To': msg.assigned_to || 'Unassigned',
+      'Sentiment': msg.sentiment || 'N/A',
+      'Client': msg.client_email || msg.client_id || 'N/A',
+      'Received At': msg.received_at ? new Date(msg.received_at).toLocaleString() : 'N/A',
+      'Replied At': msg.replied_at ? new Date(msg.replied_at).toLocaleString() : 'N/A'
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Interactions');
+    
+    const fileName = `interactions_export_${new Date().toISOString().split('T')[0]}.xlsx`;
+    XLSX.writeFile(wb, fileName);
+  };
+
+  // Export to PDF function
+  const handleExportToPDF = () => {
+    const doc = new jsPDF();
+    
+    // Add title
+    doc.setFontSize(18);
+    doc.setTextColor(79, 70, 229); // Indigo color
+    doc.text('Interactions Report', 14, 20);
+    
+    // Add date
+    doc.setFontSize(10);
+    doc.setTextColor(100, 100, 100);
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 28);
+    
+    // Add summary stats
+    doc.setFontSize(12);
+    doc.setTextColor(0, 0, 0);
+    const totalMessages = filteredArchive.length;
+    const avgResponseTime = filteredArchive.reduce((acc, msg) => {
+      if (msg.replied_at && msg.received_at) {
+        const diff = new Date(msg.replied_at).getTime() - new Date(msg.received_at).getTime();
+        return acc + (diff / (1000 * 60)); // minutes
+      }
+      return acc;
+    }, 0) / totalMessages;
+    
+    doc.text(`Total Interactions: ${totalMessages}`, 14, 38);
+    doc.text(`Average Response Time: ${avgResponseTime ? avgResponseTime.toFixed(1) : 'N/A'} minutes`, 14, 44);
+    
+    // Prepare table data
+    const tableData = filteredArchive.map(msg => [
+      msg.replied_at ? new Date(msg.replied_at).toLocaleString() : new Date(msg.received_at).toLocaleString(),
+      msg.platform || 'N/A',
+      msg.assigned_to || 'Unassigned',
+      msg.sentiment || 'N/A'
+    ]);
+
+    // Add table
+    autoTable(doc, {
+      head: [['Timestamp', 'Platform', 'Assigned To', 'Sentiment']],
+      body: tableData,
+      startY: 50,
+      theme: 'grid',
+      headStyles: { fillColor: [79, 70, 229], textColor: 255, fontStyle: 'bold' },
+      styles: { fontSize: 8, cellPadding: 3 },
+      margin: { left: 14, right: 14 }
+    });
+
+    const fileName = `interactions_report_${new Date().toISOString().split('T')[0]}.pdf`;
+    doc.save(fileName);
+  };
+
   // Filter archive based on search and date filter
   const filteredArchive = messageArchive.filter(msg => {
     // Search filter
@@ -392,15 +467,33 @@ const fetchAnalysisData = async () => {
                     {filteredArchive.length} {filteredArchive.length === 1 ? 'record' : 'records'}
                   </span>
                 </div>
-                <div className="relative w-full lg:w-auto">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                  <input 
-                    type="text" 
-                    placeholder="Search messages, emails..." 
-                    value={searchTerm}
-                    className="pl-10 pr-4 py-2.5 w-full lg:w-64 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all shadow-sm"
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                  />
+                <div className="flex flex-col sm:flex-row items-center gap-3 w-full lg:w-auto">
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleExportToExcel}
+                      className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-semibold transition-all shadow-sm hover:shadow-md"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      Export to Excel
+                    </button>
+                    <button
+                      onClick={handleExportToPDF}
+                      className="flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm font-semibold transition-all shadow-sm hover:shadow-md"
+                    >
+                      <FileText className="w-4 h-4" />
+                      Export to PDF
+                    </button>
+                  </div>
+                  <div className="relative w-full lg:w-auto">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                    <input 
+                      type="text" 
+                      placeholder="Search messages, emails..." 
+                      value={searchTerm}
+                      className="pl-10 pr-4 py-2.5 w-full lg:w-64 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all shadow-sm"
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
               
@@ -561,6 +654,7 @@ const fetchAnalysisData = async () => {
                     <table className="min-w-full text-left divide-y divide-gray-100">
                       <thead className="bg-gradient-to-r from-gray-50 to-gray-100/50">
                         <tr>
+                          <th className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 text-xs font-bold text-gray-600 uppercase tracking-wider whitespace-nowrap">Team Member</th>
                           <th className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 text-xs font-bold text-gray-600 uppercase tracking-wider whitespace-nowrap">Client</th>
                           <th className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 text-xs font-bold text-gray-600 uppercase tracking-wider whitespace-nowrap">Platform</th>
                           <th className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 text-xs font-bold text-gray-600 uppercase tracking-wider min-w-[200px]">Message</th>
@@ -623,6 +717,15 @@ const fetchAnalysisData = async () => {
                               key={msg.id} 
                               className="hover:bg-gradient-to-r hover:from-blue-50/50 hover:to-indigo-50/30 transition-all duration-150 group"
                             >
+                              <td className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4">
+                                {msg.assigned_to ? (
+                                  <div className="font-semibold text-xs sm:text-sm text-gray-900 group-hover:text-blue-700 transition-colors break-words">
+                                    {msg.assigned_to}
+                                  </div>
+                                ) : (
+                                  <span className="text-xs sm:text-sm text-gray-400 italic">Unassigned</span>
+                                )}
+                              </td>
                               <td className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4">
                                 <div className="font-semibold text-xs sm:text-sm text-gray-900 group-hover:text-blue-700 transition-colors break-words">
                                   {msg.client_email || msg.client_id}

@@ -49,6 +49,7 @@ interface TelegramDashboardProps {
 
 export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: TelegramDashboardProps) {
   const { user } = useAuth()
+  const THIRTY_MINUTES = 30 * 60 * 1000
   const [messages, setMessages] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedMessage, setSelectedMessage] = useState<any>(null)
@@ -57,6 +58,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
   const [sendSuccess, setSendSuccess] = useState(false)
   const [editingMessage, setEditingMessage] = useState<any>(null)
   const [editText, setEditText] = useState('')
+  const [currentTime, setCurrentTime] = useState(new Date())
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const chatContainerRef = useRef<HTMLDivElement>(null)
 
@@ -65,55 +67,41 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }
 
-  // Check if message is within 15 minutes
-  const isWithin15Minutes = (repliedAt: string): boolean => {
+  // Check if message is within 30 minutes
+  const isWithin30Minutes = (repliedAt: string): boolean => {
     if (!repliedAt) return false
-    const replyDate = new Date(repliedAt)
-    const now = new Date()
-    const diffInMinutes = (now.getTime() - replyDate.getTime()) / (1000 * 60)
-    return diffInMinutes <= 15
+    const replyTimestamp = new Date(repliedAt).getTime()
+    return Date.now() - replyTimestamp < THIRTY_MINUTES
   }
 
-  // Filter messages - remove messages where reply is older than 15 minutes
-  // Client messages should stay visible for at least 15 minutes after reply is sent
+  // Get minutes remaining until message is cleared
+  const getMinutesRemaining = (repliedAt: string): number => {
+    if (!repliedAt) return 0
+    const replyTimestamp = new Date(repliedAt).getTime()
+    const diffInMs = replyTimestamp + THIRTY_MINUTES - Date.now()
+    return Math.max(0, Math.ceil(diffInMs / (1000 * 60)))
+  }
+
+  // Filter messages - remove messages where reply is older than 30 minutes
+  // Client messages should stay visible for at least 30 minutes after reply is sent
   const filterMessages = (allMessages: any[]): any[] => {
-    const now = new Date()
     return allMessages.filter(msg => {
       // Always show client messages that haven't been replied to yet
       if (!msg.replied_at || msg.replied_at === null || msg.replied_at === '') {
         return true
       }
       
-      // For messages with replies, check if the reply was sent within the last 15 minutes
-      // Both the client message AND the reply should stay visible for 15 minutes after reply
+      // Check if message should be visible: not replied OR replied within last 30 minutes
       try {
-        const replyDate = new Date(msg.replied_at)
-        if (isNaN(replyDate.getTime())) {
+        const replyTimestamp = new Date(msg.replied_at).getTime()
+        if (isNaN(replyTimestamp)) {
           // Invalid date, keep the message to be safe
           console.warn('Invalid replied_at date for message:', msg.id, msg.replied_at)
           return true
         }
         
-        const diffInMs = now.getTime() - replyDate.getTime()
-        const diffInMinutes = diffInMs / (1000 * 60)
-        
-        // Handle edge case: if reply date is in the future (clock skew), keep the message
-        if (diffInMinutes < 0) {
-          console.warn('Reply date is in the future for message:', msg.id, 'Keeping message')
-          return true
-        }
-        
-        // Keep the entire message thread (client message + reply) if reply is within 15 minutes
-        // This ensures client messages don't vanish immediately after reply
-        const shouldKeep = diffInMinutes <= 15
-        
-        if (shouldKeep) {
-          console.log('Keeping message:', msg.id, 'Reply age:', diffInMinutes.toFixed(2), 'minutes (within 15 min limit)')
-        } else {
-          console.log('Filtering out message:', msg.id, 'Reply age:', diffInMinutes.toFixed(2), 'minutes (over 15 min limit)')
-        }
-        
-        return shouldKeep
+        const isVisible = !msg.replied_at || (Date.now() - replyTimestamp < THIRTY_MINUTES)
+        return isVisible
       } catch (error) {
         console.error('Error filtering message:', error, msg)
         // On error, keep the message to be safe
@@ -144,9 +132,10 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
           const { data: fallbackData, error: fallbackError } = await supabase
             .from('interactions')
             .select('*')
-            .eq('is_archived', false)
             .order('received_at', { ascending: true })
             .limit(100)
+
+          // Then filter:
           
           if (fallbackError) {
             throw fallbackError
@@ -159,7 +148,30 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
           })
           
           const filtered = filterMessages(telegramMessages)
-          setMessages(filtered)
+          
+          // Preserve messages that are currently syncing (being edited)
+          setMessages(prevMessages => {
+            const syncingMessages = prevMessages.filter(m => m.isSyncing)
+            const syncingIds = new Set(syncingMessages.map(m => m.id))
+            
+            // Merge: keep syncing messages from previous state, update others from fetched data
+            const updatedMessages = filtered.map((msg: any) => {
+              if (syncingIds.has(msg.id)) {
+                // Keep the syncing message from previous state (with updated content)
+                return syncingMessages.find(m => m.id === msg.id) || msg
+              }
+              return msg
+            })
+            
+            // Add any syncing messages that might not be in the filtered results
+            syncingMessages.forEach(syncingMsg => {
+              if (!updatedMessages.find((m: any) => m.id === syncingMsg.id)) {
+                updatedMessages.push(syncingMsg)
+              }
+            })
+            
+            return updatedMessages
+          })
         } else {
           throw error
         }
@@ -171,7 +183,30 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
         
         // Filter messages based on 15-minute rule
         const filtered = filterMessages(telegramMessages)
-        setMessages(filtered)
+        
+        // Preserve messages that are currently syncing (being edited)
+        setMessages(prevMessages => {
+          const syncingMessages = prevMessages.filter(m => m.isSyncing)
+          const syncingIds = new Set(syncingMessages.map(m => m.id))
+          
+          // Merge: keep syncing messages from previous state, update others from fetched data
+          const updatedMessages = filtered.map((msg: any) => {
+            if (syncingIds.has(msg.id)) {
+              // Keep the syncing message from previous state (with updated content)
+              return syncingMessages.find(m => m.id === msg.id) || msg
+            }
+            return msg
+          })
+          
+          // Add any syncing messages that might not be in the filtered results
+          syncingMessages.forEach(syncingMsg => {
+            if (!updatedMessages.find((m: any) => m.id === syncingMsg.id)) {
+              updatedMessages.push(syncingMsg)
+            }
+          })
+          
+          return updatedMessages
+        })
       }
     } catch (error: any) {
       console.error('Error fetching messages:', error)
@@ -210,7 +245,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
             const replyDate = new Date(updatedMessage.replied_at)
             const now = new Date()
             const diffInMinutes = (now.getTime() - replyDate.getTime()) / (1000 * 60)
-            console.log('Message has reply. Age:', diffInMinutes.toFixed(2), 'minutes. Will stay visible for 15 minutes.')
+            console.log('Message has reply. Age:', diffInMinutes.toFixed(2), 'minutes. Will stay visible for 30 minutes.')
           }
           
           // Add delay to ensure database update is fully committed
@@ -232,12 +267,12 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
     scrollToBottom()
   }, [messages])
 
-  // Periodically filter out messages older than 15 minutes
+  // Update current time and filter messages every minute to ensure 30-minute timer expires
   useEffect(() => {
     const interval = setInterval(() => {
+      setCurrentTime(new Date())
       setMessages(prevMessages => filterMessages(prevMessages))
-    }, 60000) // Check every minute
-
+    }, 60000) // Update every minute
     return () => clearInterval(interval)
   }, [])
 
@@ -294,14 +329,16 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
       // Update Supabase immediately (don't wait for webhook response)
       // This ensures the UI updates even if webhook is slow or fails
       const repliedAtTimestamp = new Date().toISOString()
+      const userName = user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
       console.log('Updating Supabase with replied_at:', repliedAtTimestamp)
       
       const { data: updatedData, error: updateError } = await supabase
         .from('interactions')
         .update({
-          replied_at: repliedAtTimestamp,
+          replied_at: new Date().toISOString(),
           pm_reply_content: replyContent,
-          status: 'replied'
+          status: 'replied',
+          assigned_to: userName
         })
         .eq('id', messageId)
         .select()
@@ -310,7 +347,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
         console.error('Supabase update error:', updateError)
         // Still continue - try to update UI
       } else {
-        console.log('Supabase updated successfully. Message will stay visible for 15 minutes.')
+        console.log('Supabase updated successfully. Message will stay visible for 30 minutes.')
         if (updatedData && updatedData[0]) {
           console.log('Updated message replied_at:', updatedData[0].replied_at)
         }
@@ -326,13 +363,13 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
       await new Promise(resolve => setTimeout(resolve, 800))
       
       // Refresh messages - the client message should still be visible with the reply
-      // It will stay visible for 15 minutes from the replied_at timestamp
+      // It will stay visible for 30 minutes from the replied_at timestamp
       await fetchMessages()
       
       // Double-check: verify the message is still in the list after refresh
       setTimeout(async () => {
         await fetchMessages()
-        console.log('Double-check: Refreshed messages. Client message should still be visible for 15 minutes.')
+        console.log('Double-check: Refreshed messages. Client message should still be visible for 30 minutes.')
       }, 1000)
       
       // Clear loading and success states
@@ -360,12 +397,14 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
       
       // Still try to update Supabase in case message was sent
       try {
+        const userName = user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
         await supabase
           .from('interactions')
           .update({
             replied_at: new Date().toISOString(),
             pm_reply_content: replyContent,
-            status: 'replied'
+            status: 'replied',
+            assigned_to: userName
           })
           .eq('id', messageId)
           .eq('status', 'pending')
@@ -385,6 +424,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
     try {
       console.log('Editing reply...', {
         action: 'edit',
+        interaction_id: msg.id,
         recipient_id: msg.chat_id,
         message_id: msg.bot_reply_id,
         body_text: editText.trim()
@@ -395,7 +435,8 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'edit', // Matches the 'edit' path in your n8n Switch node
+          action: 'edit',// Matches the 'edit' path in your n8n Switch node 
+          interaction_id: msg.id,
           recipient_id: msg.chat_id, // The group ID (-100...)
           message_id: msg.bot_reply_id, // The ID of the bot's message bubble
           body_text: editText.trim(), // The new message content
@@ -403,25 +444,53 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
         })
       })
 
-      // Update Supabase regardless of webhook response
-      const { error: updateError } = await supabase
-        .from('interactions')
-        .update({
-          pm_reply_content: editText.trim()
-        })
-        .eq('id', msg.id)
-        .eq('platform', 'telegram')
+      if (response.ok) {
+        const currentMessageId = msg.id
+        const newText = editText.trim()
+        
+        // Update local state immediately for instant UI update with syncing flag
+        setMessages(prev => 
+          prev.map(m => 
+            m.id === currentMessageId 
+              ? { ...m, pm_reply_content: newText, content: newText, isSyncing: true }
+              : m
+          )
+        )
 
-      if (updateError) {
-        console.error('Supabase update error:', updateError)
-      }
+        // Update Supabase
+        const userName = user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
+        const { error: updateError } = await supabase
+          .from('interactions')
+          .update({
+            pm_reply_content: editText.trim(),
+            assigned_to: userName
+          })
+          .eq('id', msg.id)
+          .eq('platform', 'telegram')
 
-      setEditingMessage(null)
-      setEditText('')
-      await fetchMessages()
+        if (updateError) {
+          console.error('Supabase update error:', updateError)
+        }
 
-      if (!response.ok) {
-        console.warn('Webhook returned non-ok status but edit was processed')
+        setEditingMessage(null)
+        setEditText('')
+        
+        // Clear syncing flag after 5 seconds to allow n8n to finish database update
+        setTimeout(() => {
+          setMessages(prev => 
+            prev.map(m => 
+              m.id === currentMessageId 
+                ? { ...m, isSyncing: false }
+                : m
+            )
+          )
+        }, 5000)
+        
+        // Refresh messages but syncing messages will be preserved
+        await fetchMessages()
+      } else {
+        console.warn('Webhook returned non-ok status')
+        alert('Failed to edit reply. Please try again.')
       }
     } catch (error) {
       console.error('Failed to edit reply:', error)
@@ -621,11 +690,18 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
                 <div className={`flex flex-col ${isReply ? 'items-end' : 'items-start'} max-w-[75%] sm:max-w-[60%]`}>
                   {/* Client Name (only for client messages) - Telegram style */}
                   {!isReply && (
-                    <span className={`text-xs font-medium mb-1 px-1 ${
-                      isDarkMode ? 'text-[#8e8e93]' : 'text-gray-600'
-                    }`}>
-                      {clientName}
-                    </span>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className={`text-xs font-medium px-1 ${
+                        isDarkMode ? 'text-[#8e8e93]' : 'text-gray-600'
+                      }`}>
+                        {clientName}
+                      </span>
+                      {msg.replied_at && isWithin30Minutes(msg.replied_at) && (
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-green-500/20 text-green-600 border border-green-500/30">
+                          Replied • Clearing in {getMinutesRemaining(msg.replied_at)} mins
+                        </span>
+                      )}
+                    </div>
                   )}
 
                   {/* Message Bubble - Clickable for client messages */}
@@ -679,8 +755,8 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
                     {isReply && (
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" style={{ color: '#14b8a6' }} />
-                        {/* Edit/Delete buttons - only show if within 15 minutes */}
-                        {isWithin15Minutes(msg.replied_at) && (
+                        {/* Edit/Delete buttons - only show if within 30 minutes */}
+                        {isWithin30Minutes(msg.replied_at) && (
                           <div className="flex items-center gap-1 ml-2">
                             {editingMessage?.id === msg.id ? (
                               // Edit mode - show cancel and save buttons

@@ -11,6 +11,8 @@ import { ProtectedRoute } from '@/components/ProtectedRoute'
 import { useAuth } from '@/contexts/AuthContext'
 import { DashboardHeader } from '@/components/DashboardHeader' 
 import ReplyBox from '@/components/ReplyBox'
+import { MessageViewer } from '@/components/MessageViewer'
+import { MessageSquare } from 'lucide-react'
 
 function formatReplyTime(repliedAt: string): string {
   const replyDate = new Date(repliedAt)
@@ -25,63 +27,100 @@ function formatReplyTime(repliedAt: string): string {
 export default function Dashboard() {
   const router = useRouter()
   const [messages, setMessages] = useState<any[]>([])
-  const [selectedChat, setSelectedChat] = useState<any>(null) // State for WhatsApp selection
   const [unrepliedCount, setUnrepliedCount] = useState<number>(0)
+  const [dataLoading, setDataLoading] = useState(true)
+  const [dataError, setDataError] = useState<string | null>(null)
   const { user, role, loading, signOut } = useAuth()
   
-  const [activeTab, setActiveTab] = useState<'inbox' | 'analysis' | 'telegram' | 'whatsapp'>('inbox')
+  const [activeTab, setActiveTab] = useState<'inbox' | 'analysis' | 'telegram'>('inbox')
   const [initialTabSet, setInitialTabSet] = useState(false)
   const [isDarkMode, setIsDarkMode] = useState(true)
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const [viewerContent, setViewerContent] = useState('')
+  const [viewerTitle, setViewerTitle] = useState('')
+  const [viewerTimestamp, setViewerTimestamp] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     if (!loading && role !== null && !initialTabSet) {
       const isManagerRole = role === 'manager' || role === 'admin' || role === 'administrator'
       if (isManagerRole) setActiveTab('inbox')
-      else if (role === 'employee') setActiveTab('whatsapp')
       setInitialTabSet(true)
     }
   }, [role, loading, initialTabSet])
   
-  useEffect(() => {
-    if (!loading && role !== null && role === 'employee' && (activeTab === 'inbox' || activeTab === 'analysis')) {
-      setActiveTab('whatsapp')
-    }
-  }, [loading, role, activeTab])
-  
-  useEffect(() => {
-    const getData = async () => {
-      let query = supabase
-        .from('interactions')
-        .select('*')
-        .eq('is_archived', false)
-        .order('received_at', { ascending: activeTab === 'whatsapp' ? true : false }) // WhatsApp likes chronological
-        .is('replied_at', null);
 
-      if (activeTab === 'whatsapp') {
-        query = query.eq('platform', 'WhatsApp');
-      } else if (activeTab === 'inbox') {
-        query = query.not('platform', 'in', '("Telegram","telegram","WhatsApp")');
+  useEffect(() => {
+    setDataLoading(true)
+    setDataError(null)
+    
+    const getData = async () => {
+      try {
+        let query = supabase
+          .from('interactions')
+          .select('*, ai_summary, urgency_score, ai_action_items')
+          .eq('is_archived', false)
+          .order('received_at', { ascending: false })
+          .is('replied_at', null);
+
+        if (activeTab === 'inbox') {
+          query = query.not('platform', 'in', '("Telegram","telegram","WhatsApp")');
+        }
+        
+        const { data, error } = await query;
+        if (error) {
+          console.error('Error fetching messages:', error)
+          setDataError('Failed to load messages. Please check your connection.')
+          setMessages([])
+        } else {
+          setMessages(data || [])
+        }
+      } catch (err: any) {
+        console.error('Network error fetching messages:', err)
+        setDataError('Connection error. Please check your internet connection.')
+        setMessages([])
+      } finally {
+        setDataLoading(false)
       }
-      
-      const { data, error } = await query;
-      if (!error) setMessages(data || [])
     }
 
     const getUnrepliedCount = async () => {
-      const { count } = await supabase
-        .from('interactions')
-        .select('*', { count: 'exact', head: true })
-        .eq('platform', 'Email').eq('is_relevant', true).is('replied_at', null).eq('is_archived', false)
-      setUnrepliedCount(count ?? 0)
+      try {
+        const { count, error } = await supabase
+          .from('interactions')
+          .select('*', { count: 'exact', head: true })
+          .eq('platform', 'Email').eq('is_relevant', true).is('replied_at', null).eq('is_archived', false)
+        if (error) {
+          console.error('Error fetching unreplied count:', error)
+        } else {
+          setUnrepliedCount(count ?? 0)
+        }
+      } catch (err) {
+        console.error('Network error fetching count:', err)
+      }
     }
 
     getData()
     getUnrepliedCount()
 
-    const channel = supabase.channel('realtime_dashboard').on('postgres_changes', { event: '*', schema: 'public', table: 'interactions' }, () => {
-        getData(); getUnrepliedCount();
+    let channel: any = null
+    try {
+      channel = supabase.channel('realtime_dashboard').on('postgres_changes', { event: '*', schema: 'public', table: 'interactions' }, () => {
+        getData()
+        getUnrepliedCount();
       }).subscribe()
-    return () => { supabase.removeChannel(channel) }
+    } catch (err) {
+      console.error('Error setting up realtime subscription:', err)
+    }
+    
+    return () => { 
+      if (channel) {
+        try {
+          supabase.removeChannel(channel)
+        } catch (err) {
+          console.error('Error removing channel:', err)
+        }
+      }
+    }
   }, [activeTab]) 
 
   const handleLogout = async () => {
@@ -103,47 +142,6 @@ export default function Dashboard() {
             <ProtectedRoute allowedRoles={['manager', 'admin', 'administrator']}><AnalysisDashboard /></ProtectedRoute>
           ) : activeTab === 'telegram' ? (
             <TelegramDashboard isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} />
-          ) : activeTab === 'whatsapp' ? (
-            
-            /* --- WHATSAPP AUTHENTIC VIEW --- */
-            <div className="flex h-[calc(100vh-160px)] bg-[#f0f2f5] rounded-2xl overflow-hidden border border-slate-200 shadow-xl">
-              {/* Sidebar */}
-              <div className="w-1/3 min-w-[300px] border-r bg-white flex flex-col">
-                <div className="p-4 bg-[#f0f2f5] font-bold text-xl border-b">WhatsApp Chats</div>
-                <div className="flex-1 overflow-y-auto">
-                  {Array.from(new Set(messages.map(m => m.client_id))).map(clientId => {
-                    const lastMsg = [...messages].reverse().find(m => m.client_id === clientId);
-                    return (
-                      <div key={clientId} onClick={() => setSelectedChat(lastMsg)}
-                        className={`p-4 cursor-pointer border-b hover:bg-slate-50 transition-all ${selectedChat?.client_id === clientId ? 'bg-slate-100 border-l-4 border-l-green-500' : ''}`}>
-                        <div className="font-bold text-slate-900">{lastMsg?.sender_name || clientId}</div>
-                        <p className="text-sm text-slate-500 truncate">{lastMsg?.content}</p>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-              {/* Chat Window */}
-              <div className="flex-1 flex flex-col bg-[#efeae2] relative bg-[url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png')]">
-                {selectedChat ? (
-                  <>
-                    <div className="p-3 bg-[#f0f2f5] border-b font-bold shadow-sm z-10">{selectedChat.sender_name || selectedChat.client_id}</div>
-                    <div className="flex-1 overflow-y-auto p-6 space-y-3">
-                      {messages.filter(m => m.client_id === selectedChat.client_id).map((msg) => (
-                        <div key={msg.id} className={`flex ${msg.replied_at ? 'justify-end' : 'justify-start'}`}>
-                          <div className={`max-w-[75%] p-2 px-3 rounded-lg shadow-sm text-sm ${msg.replied_at ? 'bg-[#dcf8c6]' : 'bg-white'}`}>
-                            {msg.content}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="p-4 bg-[#f0f2f5] border-t"><ReplyBox receiverId={selectedChat.wa_group_id || selectedChat.client_id} isGroup={!!selectedChat.wa_group_id} waMessageId={selectedChat.wa_message_id} /></div>
-                  </>
-                ) : (
-                  <div className="flex-1 flex items-center justify-center text-slate-400 font-medium">Select a chat to start responding</div>
-                )}
-              </div>
-            </div>
           ) : (
             
             /* --- ORIGINAL EMAIL INBOX VIEW --- */
@@ -154,33 +152,121 @@ export default function Dashboard() {
               </div>
               <div className="space-y-4 sm:space-y-6">
                 <h2 className="text-xl sm:text-2xl font-semibold text-slate-800">Recent Messages</h2>
-                <div className="grid gap-4 sm:gap-6">
-                  {messages.length === 0 ? (
-                    <div className="text-center py-16 border-2 border-dashed border-slate-300 rounded-2xl bg-white/50"><p className="text-slate-400 italic">No emails found.</p></div>
-                  ) : (
-                    messages.map((msg) => (
-                      <Card key={msg.id} className={`transition-all duration-200 hover:shadow-lg ${msg.needs_reply && !msg.replied_at ? "border-l-4 border-orange-500 shadow-md bg-white" : "shadow-sm bg-white"}`}>
-                        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3">
-                          <CardTitle className="text-base sm:text-lg font-semibold text-slate-900">{msg.client_id}</CardTitle>
-                          <div className="flex flex-wrap gap-2">
-                            {msg.is_relevant && <Badge variant="secondary" className="text-xs font-medium">Relevant</Badge>}
-                            {msg.replied_at ? <Badge className="bg-green-500 text-white text-xs font-medium">Replied</Badge> : msg.needs_reply && <Badge variant="destructive" className="text-xs font-medium">Needs Reply</Badge>}
-                          </div>
-                        </CardHeader>
-                        <CardContent className="space-y-3">
-                          <p className="text-xs text-slate-500 font-medium">Received: {new Date(msg.received_at).toLocaleString()}</p>
-                          <div className="pt-2 border-t border-slate-100"><p className="text-slate-800 text-sm sm:text-base">{msg.content}</p></div>
-                        </CardContent>
-                        <CardFooter className="flex justify-end pt-4 border-t border-slate-100"><ReplyDialog interaction={msg} /></CardFooter>
-                      </Card>
-                    ))
-                  )}
-                </div>
+                {dataError ? (
+                  <div className="text-center py-16 border-2 border-dashed border-red-300 rounded-2xl bg-red-50/50">
+                    <p className="text-red-600 font-medium mb-2">⚠️ {dataError}</p>
+                    <p className="text-sm text-red-500">Please check your internet connection and try refreshing the page.</p>
+                  </div>
+                ) : dataLoading ? (
+                  <div className="text-center py-16 border-2 border-dashed border-slate-300 rounded-2xl bg-white/50">
+                    <p className="text-slate-400 italic">Loading messages...</p>
+                  </div>
+                ) : (
+                  <div className="grid gap-4 sm:gap-6">
+                    {messages.length === 0 ? (
+                      <div className="text-center py-16 border-2 border-dashed border-slate-300 rounded-2xl bg-white/50">
+                        <p className="text-slate-400 italic">No emails found.</p>
+                      </div>
+                    ) : (
+                      messages.map((msg) => {
+                        const isNegative = msg.sentiment?.toLowerCase() === 'negative'
+                        const isPositive = msg.sentiment?.toLowerCase() === 'positive'
+                        const isNeutral = msg.sentiment?.toLowerCase() === 'neutral'
+                        
+                        return (
+                        <Card key={msg.id} className={`transition-all duration-200 hover:shadow-lg ${msg.needs_reply && !msg.replied_at ? "border-l-4 border-orange-500 shadow-md bg-white" : isNegative ? "border-2 border-red-300 shadow-sm bg-white" : "shadow-sm bg-white"}`}>
+                          <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3">
+                            <div className="flex items-center gap-2">
+                              <CardTitle className="text-base sm:text-lg font-semibold text-slate-900">{msg.client_id}</CardTitle>
+                              {msg.sentiment && (
+                                <span className="text-lg">
+                                  {isPositive && '😊'}
+                                  {isNeutral && '😐'}
+                                  {isNegative && '🚩'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {msg.is_relevant && <Badge variant="secondary" className="text-xs font-medium">Relevant</Badge>}
+                              {msg.replied_at ? <Badge className="bg-green-500 text-white text-xs font-medium">Replied</Badge> : msg.needs_reply && <Badge variant="destructive" className="text-xs font-medium">Needs Reply</Badge>}
+                            </div>
+                          </CardHeader>
+                          <CardContent className="space-y-3">
+                            <p className="text-xs text-slate-500 font-medium">Received: {new Date(msg.received_at).toLocaleString()}</p>
+                            <div className="summary-section p-4 bg-gray-50 rounded-lg mb-4 min-h-[60px]">
+                              {msg.ai_summary ? (
+                                <p className="text-gray-700 mb-2">{msg.ai_summary}</p>
+                              ) : (
+                                <p className="text-gray-400 italic text-sm mb-2">No summary available</p>
+                              )}
+                              {msg.ai_action_items && (
+                                <div className="mt-2 mb-2">
+                                  <p className="text-xs font-semibold text-gray-600 mb-1">Action Items:</p>
+                                  <p className="text-gray-700 text-sm whitespace-pre-wrap">{msg.ai_action_items}</p>
+                                </div>
+                              )}
+                              <div className="mt-2">
+                                {msg.urgency_score ? (
+                                  <span className={`px-2 py-1 rounded text-xs ${
+                                    msg.urgency_score === 'High' ? 'bg-red-100 text-red-700' : msg.urgency_score === 'Medium' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-700'
+                                  }`}>
+                                    Urgency: {msg.urgency_score}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-1 rounded text-xs bg-gray-100 text-gray-500">
+                                    Urgency: Not set
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="pt-2 border-t border-slate-100">
+                              <div className="flex items-start gap-2">
+                                <MessageSquare className="text-gray-400 w-4 h-4 mt-1 flex-shrink-0" />
+                                <div className="flex-1">
+                                  {msg.content && msg.content.length > 150 ? (
+                                    <>
+                                      <p className="text-slate-800 text-sm sm:text-base">
+                                        {msg.content.substring(0, 150)}...
+                                      </p>
+                                      <button
+                                        onClick={() => {
+                                          setViewerContent(msg.content)
+                                          setViewerTitle(`Message from ${msg.client_id}`)
+                                          setViewerTimestamp(`Received: ${new Date(msg.received_at).toLocaleString()}`)
+                                          setViewerOpen(true)
+                                        }}
+                                        className="text-blue-600 hover:text-blue-800 text-sm mt-2 underline"
+                                      >
+                                        Click to view full message
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <p className="text-slate-800 text-sm sm:text-base">{msg.content}</p>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </CardContent>
+                          <CardFooter className="flex justify-end pt-4 border-t border-slate-100"><ReplyDialog interaction={msg} /></CardFooter>
+                        </Card>
+                        )
+                      })
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
         </div>
       </div>
+      <MessageViewer
+        open={viewerOpen}
+        onOpenChange={setViewerOpen}
+        title={viewerTitle}
+        content={viewerContent}
+        timestamp={viewerTimestamp}
+        type="client"
+      />
     </ProtectedRoute>
   )
 }

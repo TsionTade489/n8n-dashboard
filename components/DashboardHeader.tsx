@@ -5,8 +5,8 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useTelegramUnreadCount } from '@/hooks/useTelegramUnreadCount'
 
 interface DashboardHeaderProps {
-  activeTab: 'inbox' | 'analysis' | 'telegram' | 'whatsapp'
-  onTabChange: (tab: 'inbox' | 'analysis' | 'telegram' | 'whatsapp') => void
+  activeTab: 'inbox' | 'analysis' | 'telegram'
+  onTabChange: (tab: 'inbox' | 'analysis' | 'telegram') => void
   onLogout: () => void
   isDarkMode: boolean
   setIsDarkMode: (value: boolean) => void
@@ -33,7 +33,6 @@ export function DashboardHeader({ activeTab, onTabChange, onLogout, isDarkMode, 
   console.log('DashboardHeader - Email unread count:', emailUnreadCount, 'Telegram unread count:', telegramUnreadCount);
 
   const isTelegramActive = activeTab === 'telegram'
-  const isWhatsappActive = activeTab === 'whatsapp'
 
   return (
     <header className={`sticky top-0 z-10 w-full border-b shadow-sm ${
@@ -147,18 +146,6 @@ export function DashboardHeader({ activeTab, onTabChange, onLogout, isDarkMode, 
                   Analysis
                 </button>
               )}
-              <button
-                onClick={() => onTabChange('whatsapp')}
-                className={`px-3 sm:px-4 lg:px-6 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all duration-200 ${
-                  activeTab === 'whatsapp' 
-                  ? 'bg-gradient-to-r from-teal-500 to-cyan-400 text-white shadow-md shadow-teal-500/30 scale-[1.02]'
-                  : isWhatsappActive
-                  ? 'text-gray-300 hover:text-white hover:bg-gray-700/50'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
-                }`}
-              >
-                WhatsApp
-                  </button>
             </nav>
 
             <Button 
