@@ -215,7 +215,7 @@ const fetchAnalysisData = async () => {
       'Platform': msg.platform || 'N/A',
       'Assigned To': msg.assigned_to || 'Unassigned',
       'Sentiment': msg.sentiment || 'N/A',
-      'Client': msg.client_email || msg.client_id || 'N/A',
+      'Client': msg.client_email || msg.client_name || 'N/A',
       'Received At': msg.received_at ? new Date(msg.received_at).toLocaleString() : 'N/A',
       'Replied At': msg.replied_at ? new Date(msg.replied_at).toLocaleString() : 'N/A'
     }));

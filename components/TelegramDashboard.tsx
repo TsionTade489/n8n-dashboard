@@ -62,8 +62,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const chatContainerRef = useRef<HTMLDivElement>(null)
 
-  // Scroll to bottom
-  const scrollToBottom = () => {
+ const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }
 
@@ -417,6 +416,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
     }
   }
 
+
   // Handle edit reply
   const handleEditReply = async (msg: any) => {
     if (!editText.trim()) return
@@ -505,6 +505,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
     try {
       console.log('Deleting reply...', {
         action: 'delete',
+        interaction_id: msg.id,
         recipient_id: msg.chat_id,
         message_id: msg.bot_reply_id
       })
@@ -515,6 +516,7 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'delete', // This tells n8n which path to take
+          interaction_id: msg.id,
           recipient_id: msg.chat_id,
           message_id: msg.bot_reply_id, // This tells the bot which bubble to pop
         })
