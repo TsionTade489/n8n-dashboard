@@ -39,6 +39,8 @@ export default function Dashboard() {
   const [viewerContent, setViewerContent] = useState('')
   const [viewerTitle, setViewerTitle] = useState('')
   const [viewerTimestamp, setViewerTimestamp] = useState<string | undefined>(undefined)
+  const [emailView, setEmailView] = useState<'inbox' | 'history'>('inbox')
+  const [searchTerm, setSearchTerm] = useState('')
 
   useEffect(() => {
     if (!loading && role !== null && !initialTabSet) {
@@ -48,63 +50,98 @@ export default function Dashboard() {
     }
   }, [role, loading, initialTabSet])
   
+  // Define getData function outside useEffect so it can be accessed by other useEffects
+  const getData = async () => {
+    try {
+      let query = supabase
+        .from('interactions')
+        .select('*, ai_summary, urgency_score, ai_action_items')
+        // If view is 'history', show archived. If 'inbox', show non-archived.
+        .eq('is_archived', emailView === 'history')
+        .order('received_at', { ascending: false });
+
+      // If there's a search term, filter by content only (most reliable field)
+      if (searchTerm && searchTerm.trim()) {
+        const trimmedSearch = searchTerm.trim();
+        try {
+          query = query.or(`content.ilike.%${trimmedSearch}%, client_id.ilike.%${trimmedSearch}%`);
+        } catch (searchError) {
+          console.warn('Search syntax error, falling back to no search:', searchError);
+          // Continue without search if syntax fails
+        }
+      }
+
+      if (activeTab === 'inbox') {
+        query = query.not('platform', 'in', '("Telegram","telegram","WhatsApp")');
+      }
+      
+      console.log('Executing query with filters:', { emailView, searchTerm: searchTerm?.trim(), activeTab });
+      
+      const { data, error } = await query;
+      if (error) {
+        console.error('Error fetching messages:', error)
+        console.error('Error stringified:', JSON.stringify(error, null, 2))
+        setDataError('Failed to load messages. Please check your connection.')
+        setMessages([])
+      } else {
+        console.log('Successfully fetched', data?.length || 0, 'messages');
+        setMessages(data || [])
+      }
+    } catch (err: any) {
+      console.error('Network error fetching messages:', err)
+      console.error('Error stringified:', JSON.stringify(err, null, 2))
+      setDataError('Connection error. Please check your internet connection.')
+      setMessages([])
+    } finally {
+      setDataLoading(false)
+    }
+  }
+
+  const getUnrepliedCount = async () => {
+    try {
+      const { count, error } = await supabase
+        .from('interactions')
+        .select('*', { count: 'exact', head: true })
+        .eq('platform', 'Email').eq('is_relevant', true).is('replied_at', null).eq('is_archived', false)
+      if (error) {
+        console.error('Error fetching unreplied count:', error)
+      } else {
+        setUnrepliedCount(count ?? 0)
+      }
+    } catch (err) {
+      console.error('Network error fetching count:', err)
+    }
+  }
+
+  // Refetch data when email view or search term changes
+  useEffect(() => {
+    if (activeTab === 'inbox') {
+      getData()
+    }
+  }, [emailView, searchTerm, activeTab])
 
   useEffect(() => {
     setDataLoading(true)
     setDataError(null)
-    
-    const getData = async () => {
-      try {
-        let query = supabase
-          .from('interactions')
-          .select('*, ai_summary, urgency_score, ai_action_items')
-          .eq('is_archived', false)
-          .order('received_at', { ascending: false })
-          .is('replied_at', null);
-
-        if (activeTab === 'inbox') {
-          query = query.not('platform', 'in', '("Telegram","telegram","WhatsApp")');
-        }
-        
-        const { data, error } = await query;
-        if (error) {
-          console.error('Error fetching messages:', error)
-          setDataError('Failed to load messages. Please check your connection.')
-          setMessages([])
-        } else {
-          setMessages(data || [])
-        }
-      } catch (err: any) {
-        console.error('Network error fetching messages:', err)
-        setDataError('Connection error. Please check your internet connection.')
-        setMessages([])
-      } finally {
-        setDataLoading(false)
-      }
-    }
-
-    const getUnrepliedCount = async () => {
-      try {
-        const { count, error } = await supabase
-          .from('interactions')
-          .select('*', { count: 'exact', head: true })
-          .eq('platform', 'Email').eq('is_relevant', true).is('replied_at', null).eq('is_archived', false)
-        if (error) {
-          console.error('Error fetching unreplied count:', error)
-        } else {
-          setUnrepliedCount(count ?? 0)
-        }
-      } catch (err) {
-        console.error('Network error fetching count:', err)
-      }
-    }
-
     getData()
     getUnrepliedCount()
 
     let channel: any = null
     try {
-      channel = supabase.channel('realtime_dashboard').on('postgres_changes', { event: '*', schema: 'public', table: 'interactions' }, () => {
+      channel = supabase.channel('realtime_dashboard').on('postgres_changes', { event: '*', schema: 'public', table: 'interactions' }, (payload) => {
+        // Check if this is a Telegram delete operation and skip if so
+        if (payload.eventType === 'UPDATE') {
+          const newMsg = payload.new as any
+          const oldMsg = payload.old as any
+          
+          // Skip refresh for Telegram delete operations (replied_at becomes null)
+          if ((newMsg?.platform === 'Telegram' || newMsg?.platform === 'telegram') && 
+              newMsg?.replied_at === null && oldMsg?.replied_at !== null) {
+            console.log('Telegram delete operation detected - skipping dashboard refresh')
+            return
+          }
+        }
+        
         getData()
         getUnrepliedCount();
       }).subscribe()
@@ -151,6 +188,80 @@ export default function Dashboard() {
                 <p className="text-slate-500 text-sm sm:text-base">Manage and respond to incoming email messages</p>
               </div>
               <div className="space-y-4 sm:space-y-6">
+                {/* Email List Header with Search and Toggle */}
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+                  <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-center justify-between">
+                    {/* View Toggle */}
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-slate-600">View:</span>
+                      <div className="flex rounded-lg overflow-hidden border border-slate-300">
+                        <button
+                          onClick={() => setEmailView('inbox')}
+                          className={`px-4 py-2 text-sm font-medium transition-colors ${
+                            emailView === 'inbox'
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          Active
+                        </button>
+                        <button
+                          onClick={() => setEmailView('history')}
+                          className={`px-4 py-2 text-sm font-medium transition-colors ${
+                            emailView === 'history'
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          History
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Search Bar */}
+                    <div className="flex-1 max-w-md">
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={searchTerm}
+                          onChange={(e) => setSearchTerm(e.target.value)}
+                          placeholder="Search emails by content or sender..."
+                          className="w-full px-4 py-2 pl-10 pr-4 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-500 focus:border-transparent"
+                        />
+                        <div className="absolute left-3 top-1/2 transform -translate-y-1/2">
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                          </svg>
+                        </div>
+                        {searchTerm && (
+                          <button
+                            onClick={() => setSearchTerm('')}
+                            className="absolute right-3 top-1/2 transform -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Results Summary */}
+                  <div className="mt-4 pt-4 border-t border-slate-200">
+                    <p className="text-sm text-slate-600">
+                      {dataLoading ? (
+                        "Loading..."
+                      ) : (
+                        <>
+                          Showing {messages.length} {emailView === 'history' ? 'archived' : 'active'} email{messages.length !== 1 ? 's' : ''}
+                          {searchTerm && ` matching "${searchTerm}"`}
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
                 <h2 className="text-xl sm:text-2xl font-semibold text-slate-800">Recent Messages</h2>
                 {dataError ? (
                   <div className="text-center py-16 border-2 border-dashed border-red-300 rounded-2xl bg-red-50/50">

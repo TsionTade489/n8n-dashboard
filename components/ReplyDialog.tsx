@@ -1,9 +1,10 @@
 "use client"
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { supabase } from "@/lib/supabase"
 import { useAuth } from "@/contexts/AuthContext"
+import { Send, Paperclip, XCircle, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export function ReplyDialog({ interaction }: { interaction: any }) {
   const { user } = useAuth()
@@ -15,10 +16,72 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
   const [isPolishing, setIsPolishing] = useState(false)
   const [showPolishSuccess, setShowPolishSuccess] = useState(false)
 
+  interface EmailData {
+    id: string;
+    recieved_at: string;
+    bot_reply_id: string | null;
+    subject?: string;
+    // add any other fields you use, like 'content'
+  }
+
   // Get user's name for metadata
   const getUserName = () => {
     return user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
   }
+
+  const isReplyLate = (createdAt: string, botReplyId: string | null) => {
+    if (botReplyId) return false; // Already replied, so not late
+  
+    const twoHoursInMs = 2 * 60 * 60 * 1000;
+    const messageTime = new Date(createdAt).getTime();
+    const currentTime = new Date().getTime();
+  
+    return (currentTime - messageTime) > twoHoursInMs;
+  };
+
+  // Example fetch logic for your dashboard
+  const fetchEmails = async (view: 'inbox' | 'history', searchTerm: string) => {
+    let query = supabase
+      .from('interactions')
+      .select('*')
+      // If view is 'history', show archived. If 'inbox', show non-archived.
+      .eq('is_archived', view === 'history');
+
+    // If there's a search term, filter by content or sender
+    if (searchTerm) {
+      query = query.or(`content.ilike.%${searchTerm}%,sender_email.ilike.%${searchTerm}%`);
+    }
+
+    const { data } = await query.order('created_at', { ascending: false });
+    return data;
+  };
+
+  // Connect to Analysis Dashboard for email updates (similar to TelegramDashboard)
+  useEffect(() => {
+    // Subscribe to real-time updates for email interactions
+    const channel = supabase
+      .channel('realtime_email_analysis')
+      .on('postgres_changes', 
+        { 
+          event: '*', 
+          schema: 'public', 
+          table: 'interactions',
+          filter: 'platform=eq.Email' // Only listen to Email interactions
+        },
+        (payload) => {
+          console.log('ReplyDialog: Realtime email update received', payload.eventType);
+          // This will trigger Analysis Dashboard to refresh when email is replied to
+          if (payload.eventType === 'UPDATE' && payload.new?.replied_at) {
+            console.log('Email replied - Analysis Dashboard will update');
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
 
   const handleGenerateDraft = async () => {
     setIsGenerating(true)
@@ -256,8 +319,7 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
           })
           
           .eq('id', interaction.id)
-          .eq('status', 'pending')
-          .eq('platform', 'Email')
+          .in('platform', ['Email', 'email'])
 
         if (error) throw error
 
@@ -276,6 +338,8 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
     }
   }
 
+
+
   // Clear replyText when dialog opens
   const handleOpenChange = (isOpen: boolean) => {
     setOpen(isOpen)
@@ -284,6 +348,8 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
       setShowPolishSuccess(false)
     }
   }
+
+  
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -295,8 +361,25 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
         <DialogHeader>
           <DialogTitle>Reply to {interaction.client_id}</DialogTitle>
         </DialogHeader>
+
+        
         
         <div className="grid gap-4 py-4">
+        {isReplyLate(interaction.recieved_at, interaction.bot_reply_id) && (
+    <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-md animate-pulse">
+      <AlertCircle className="w-5 h-5 text-red-600" />
+      <span className="text-sm font-bold text-red-600">
+        ATTENTION: This email is over 2 hours old. Please reply immediately!
+      </span>
+    </div>
+  )}
+  {/* --- END OF ADDITION --- */}
+
+  <div className="bg-slate-100 p-3 rounded-md text-xs italic text-slate-500 max-h-32 overflow-y-auto">
+    "{interaction.content}"
+  </div>
+  
+  {/* ... rest of your code (Tone selector, Textarea, etc.) */}
           <div className="bg-slate-100 p-3 rounded-md text-xs italic text-slate-500 max-h-32 overflow-y-auto">
             "{interaction.content}"
           </div>
@@ -351,5 +434,6 @@ export function ReplyDialog({ interaction }: { interaction: any }) {
         </Button>
       </DialogContent>
     </Dialog>
+
   )
 }

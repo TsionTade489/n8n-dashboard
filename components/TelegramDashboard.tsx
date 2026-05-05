@@ -62,359 +62,196 @@ export default function TelegramDashboard({ isDarkMode, setIsDarkMode }: Telegra
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const chatContainerRef = useRef<HTMLDivElement>(null)
 
- const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }
+  // Scroll to bottom
+  const scrollToBottom = () => {
+  messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+}
 
-  // Check if message is within 30 minutes
-  const isWithin30Minutes = (repliedAt: string): boolean => {
-    if (!repliedAt) return false
-    const replyTimestamp = new Date(repliedAt).getTime()
-    return Date.now() - replyTimestamp < THIRTY_MINUTES
-  }
+/**
+ * FILTER MESSAGES BASED ON visible_until
+ * Backend is the source of truth
+ */
+const filterMessages = (allMessages: any[]): any[] => {
+  const now = new Date()
 
-  // Get minutes remaining until message is cleared
-  const getMinutesRemaining = (repliedAt: string): number => {
-    if (!repliedAt) return 0
-    const replyTimestamp = new Date(repliedAt).getTime()
-    const diffInMs = replyTimestamp + THIRTY_MINUTES - Date.now()
-    return Math.max(0, Math.ceil(diffInMs / (1000 * 60)))
-  }
+  return allMessages.filter(msg => {
+    // Always hide archived messages
+    if (msg.is_archived) return false
 
-  // Filter messages - remove messages where reply is older than 30 minutes
-  // Client messages should stay visible for at least 30 minutes after reply is sent
-  const filterMessages = (allMessages: any[]): any[] => {
-    return allMessages.filter(msg => {
-      // Always show client messages that haven't been replied to yet
-      if (!msg.replied_at || msg.replied_at === null || msg.replied_at === '') {
-        return true
+    // If no visible_until, keep visible
+    if (!msg.visible_until) return true
+
+    try {
+      const visibleUntil = new Date(msg.visible_until)
+      if (isNaN(visibleUntil.getTime())) {
+        console.warn('Invalid visible_until for message:', msg.id, msg.visible_until)
+        return true // fail-safe
       }
-      
-      // Check if message should be visible: not replied OR replied within last 30 minutes
-      try {
-        const replyTimestamp = new Date(msg.replied_at).getTime()
-        if (isNaN(replyTimestamp)) {
-          // Invalid date, keep the message to be safe
-          console.warn('Invalid replied_at date for message:', msg.id, msg.replied_at)
-          return true
-        }
-        
-        const isVisible = !msg.replied_at || (Date.now() - replyTimestamp < THIRTY_MINUTES)
-        return isVisible
-      } catch (error) {
-        console.error('Error filtering message:', error, msg)
-        // On error, keep the message to be safe
-        return true
-      }
+
+      return visibleUntil > now
+    } catch (error) {
+      console.error('Visibility filter error:', error, msg)
+      return true
+    }
+  })
+}
+
+/**
+ * FETCH MESSAGES
+ */
+const fetchMessages = async () => {
+  try {
+    let query = supabase
+      .from('interactions')
+      .select('*')
+      .eq('is_archived', false)
+      .order('received_at', { ascending: true })
+      .limit(100)
+
+    const { data, error } = await query
+
+    if (error) {
+      console.error('Supabase query error:', error)
+      throw error
+    }
+
+    const telegramMessages = (data || []).filter((msg: any) => {
+      return msg.platform === 'Telegram' || msg.platform === undefined
     })
-  }
 
-  // Fetch messages
-  const fetchMessages = async () => {
-    try {
-      // Try to fetch with platform filter first, but handle if platform column doesn't exist
-      let query = supabase
-        .from('interactions')
-        .select('*')
-        .eq('is_archived', false)
-        .order('received_at', { ascending: true })
-        .limit(100)
+    const filtered = filterMessages(telegramMessages)
 
-      // Only filter by platform if the column exists (some databases might not have it)
-      // We'll filter client-side if needed
-      const { data, error } = await query
+    // Preserve syncing messages
+    setMessages(prevMessages => {
+      const syncingMessages = prevMessages.filter(m => m.isSyncing)
+      const syncingIds = new Set(syncingMessages.map(m => m.id))
 
-      if (error) {
-        console.error('Supabase query error:', error)
-        // If error is about platform column, try without it
-        if (error.message?.includes('platform') || error.code === 'PGRST116') {
-          const { data: fallbackData, error: fallbackError } = await supabase
-            .from('interactions')
-            .select('*')
-            .order('received_at', { ascending: true })
-            .limit(100)
-
-          // Then filter:
-          
-          if (fallbackError) {
-            throw fallbackError
-          }
-          
-          // Filter client-side for Telegram messages (check if content or other fields indicate Telegram)
-          const telegramMessages = (fallbackData || []).filter((msg: any) => {
-            // If platform column exists, use it; otherwise assume all are Telegram for this dashboard
-            return msg.platform === 'Telegram' || msg.platform === undefined
-          })
-          
-          const filtered = filterMessages(telegramMessages)
-          
-          // Preserve messages that are currently syncing (being edited)
-          setMessages(prevMessages => {
-            const syncingMessages = prevMessages.filter(m => m.isSyncing)
-            const syncingIds = new Set(syncingMessages.map(m => m.id))
-            
-            // Merge: keep syncing messages from previous state, update others from fetched data
-            const updatedMessages = filtered.map((msg: any) => {
-              if (syncingIds.has(msg.id)) {
-                // Keep the syncing message from previous state (with updated content)
-                return syncingMessages.find(m => m.id === msg.id) || msg
-              }
-              return msg
-            })
-            
-            // Add any syncing messages that might not be in the filtered results
-            syncingMessages.forEach(syncingMsg => {
-              if (!updatedMessages.find((m: any) => m.id === syncingMsg.id)) {
-                updatedMessages.push(syncingMsg)
-              }
-            })
-            
-            return updatedMessages
-          })
-        } else {
-          throw error
+      const updatedMessages = filtered.map((msg: any) => {
+        if (syncingIds.has(msg.id)) {
+          return syncingMessages.find(m => m.id === msg.id) || msg
         }
-      } else {
-        // Filter for Telegram messages if platform column exists
-        const telegramMessages = (data || []).filter((msg: any) => {
-          return msg.platform === 'Telegram' || msg.platform === undefined
-        })
-        
-        // Filter messages based on 15-minute rule
-        const filtered = filterMessages(telegramMessages)
-        
-        // Preserve messages that are currently syncing (being edited)
-        setMessages(prevMessages => {
-          const syncingMessages = prevMessages.filter(m => m.isSyncing)
-          const syncingIds = new Set(syncingMessages.map(m => m.id))
-          
-          // Merge: keep syncing messages from previous state, update others from fetched data
-          const updatedMessages = filtered.map((msg: any) => {
-            if (syncingIds.has(msg.id)) {
-              // Keep the syncing message from previous state (with updated content)
-              return syncingMessages.find(m => m.id === msg.id) || msg
-            }
-            return msg
-          })
-          
-          // Add any syncing messages that might not be in the filtered results
-          syncingMessages.forEach(syncingMsg => {
-            if (!updatedMessages.find((m: any) => m.id === syncingMsg.id)) {
-              updatedMessages.push(syncingMsg)
-            }
-          })
-          
-          return updatedMessages
-        })
-      }
-    } catch (error: any) {
-      console.error('Error fetching messages:', error)
-      console.error('Error details:', {
-        message: error?.message,
-        code: error?.code,
-        details: error?.details,
-        hint: error?.hint
+        return msg
       })
-      // Set empty array on error to prevent UI issues
-      setMessages([])
-    } finally {
-      setLoading(false)
-    }
-  }
 
-  useEffect(() => {
-    fetchMessages()
-
-    // Subscribe to realtime updates
-    const channel = supabase
-      .channel('realtime_telegram')
-      .on('postgres_changes', 
-        { 
-          event: '*', 
-          schema: 'public', 
-          table: 'interactions',
-          filter: 'platform=eq.Telegram'
-        },
-        (payload) => {
-          const messageId = (payload.new as any)?.id || (payload.old as any)?.id
-          const updatedMessage = payload.new as any
-          console.log('Realtime update:', payload.eventType, 'for message:', messageId)
-          
-          if (updatedMessage?.replied_at) {
-            const replyDate = new Date(updatedMessage.replied_at)
-            const now = new Date()
-            const diffInMinutes = (now.getTime() - replyDate.getTime()) / (1000 * 60)
-            console.log('Message has reply. Age:', diffInMinutes.toFixed(2), 'minutes. Will stay visible for 30 minutes.')
-          }
-          
-          // Add delay to ensure database update is fully committed
-          // This prevents race conditions where the message might be filtered out too early
-          setTimeout(() => {
-            fetchMessages()
-          }, 500)
+      syncingMessages.forEach(syncingMsg => {
+        if (!updatedMessages.find((m: any) => m.id === syncingMsg.id)) {
+          updatedMessages.push(syncingMsg)
         }
-      )
-      .subscribe()
+      })
 
-    return () => {
-      supabase.removeChannel(channel)
-    }
-  }, [])
+      return updatedMessages
+    })
+  } catch (error: any) {
+    console.error('Error fetching messages:', error)
+    setMessages([])
+  } finally {
+    setLoading(false)
+  }
+}
 
-  // Scroll to bottom when messages change
-  useEffect(() => {
-    scrollToBottom()
-  }, [messages])
+/**
+ * INITIAL LOAD + REALTIME
+ */
+useEffect(() => {
+  fetchMessages()
 
-  // Update current time and filter messages every minute to ensure 30-minute timer expires
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setCurrentTime(new Date())
-      setMessages(prevMessages => filterMessages(prevMessages))
-    }, 60000) // Update every minute
-    return () => clearInterval(interval)
-  }, [])
+  const channel = supabase
+    .channel('realtime_telegram')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'interactions',
+        filter: 'platform=eq.Telegram'
+      },
+      () => {
+        // Small delay to avoid race conditions
+        setTimeout(() => {
+          fetchMessages()
+        }, 300)
+      }
+    )
+    .subscribe()
 
-  // Handle reply
-  const handleSendReply = async () => {
-    if (!selectedMessage || !replyText.trim() || sending) return
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [])
 
-    setSending(true)
-    setSendSuccess(false)
-    
-    const replyContent = replyText.trim()
-    const messageId = selectedMessage.id
-    
-    try {
-      console.log('Sending reply to Telegram...', {
+/**
+ * SCROLL ON UPDATE
+ */
+useEffect(() => {
+  scrollToBottom()
+}, [messages])
+
+/**
+ * HANDLE REPLY
+ */
+const handleSendReply = async () => {
+  if (!selectedMessage || !replyText.trim() || sending) return
+
+  setSending(true)
+  setSendSuccess(false)
+
+  const replyContent = replyText.trim()
+  const messageId = selectedMessage.id
+  const userName =
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    user?.email ||
+    'Team Member'
+
+  try {
+    // Send reply to n8n / Telegram
+    await fetch('https://n8n.blihmarketing.com/webhook/telegram-pm-reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         action: 'send',
         interaction_id: selectedMessage.id,
         recipient_id: selectedMessage.chat_id,
         message_id: selectedMessage.message_id,
-        body_text: replyText.trim()
+        body_text: replyContent,
+        employee_name: userName
       })
+    })
 
-      // Create a timeout promise (30 seconds max)
-      const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('Request timeout - webhook took too long to respond')), 30000)
+    // Update Supabase (SOURCE OF TRUTH)
+    const now = new Date()
+    const visibleUntil = new Date(now.getTime() + 30 * 60 * 1000)
+
+    const { error } = await supabase
+      .from('interactions')
+      .update({
+        replied_at: now.toISOString(),
+        visible_until: visibleUntil.toISOString(),
+        pm_reply_content: replyContent,
+        status: 'replied',
+        assigned_to: userName
       })
+      .eq('id', messageId)
 
-      
-      const fetchPromise = fetch('https://n8n.blihmarketing.com/webhook/telegram-pm-reply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'send', 
-          interaction_id: selectedMessage.id, 
-          recipient_id: selectedMessage.chat_id, 
-          message_id: selectedMessage.message_id, 
-          body_text: replyContent,
-          employee_name: user?.user_metadata?.full_name || "Team Member"
-        })
-      })
-
-      let response
-      try {
-        // Race between fetch and timeout
-        response = await Promise.race([fetchPromise, timeoutPromise]) as Response
-        console.log('Webhook response status:', response.status)
-      } catch (timeoutError: any) {
-        console.warn('Webhook timeout or error:', timeoutError)
-        // Continue with Supabase update even if webhook times out
-        // The message might have been sent to Telegram
-        response = null
-      }
-
-      // Update Supabase immediately (don't wait for webhook response)
-      // This ensures the UI updates even if webhook is slow or fails
-      const repliedAtTimestamp = new Date().toISOString()
-      const userName = user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
-      console.log('Updating Supabase with replied_at:', repliedAtTimestamp)
-      
-      const { data: updatedData, error: updateError } = await supabase
-        .from('interactions')
-        .update({
-          replied_at: new Date().toISOString(),
-          pm_reply_content: replyContent,
-          status: 'replied',
-          assigned_to: userName
-        })
-        .eq('id', messageId)
-        .select()
-
-      if (updateError) {
-        console.error('Supabase update error:', updateError)
-        // Still continue - try to update UI
-      } else {
-        console.log('Supabase updated successfully. Message will stay visible for 30 minutes.')
-        if (updatedData && updatedData[0]) {
-          console.log('Updated message replied_at:', updatedData[0].replied_at)
-        }
-      }
-
-      // Clear form and show success immediately
-      setSendSuccess(true)
-      setReplyText('')
-      setSelectedMessage(null)
-      
-      // Wait longer to ensure Supabase update is fully committed and propagated
-      // This prevents race conditions where the filter might run before the update is visible
-      await new Promise(resolve => setTimeout(resolve, 800))
-      
-      // Refresh messages - the client message should still be visible with the reply
-      // It will stay visible for 30 minutes from the replied_at timestamp
-      await fetchMessages()
-      
-      // Double-check: verify the message is still in the list after refresh
-      setTimeout(async () => {
-        await fetchMessages()
-        console.log('Double-check: Refreshed messages. Client message should still be visible for 30 minutes.')
-      }, 1000)
-      
-      // Clear loading and success states
-      setSending(false)
-      setTimeout(() => {
-        setSendSuccess(false)
-      }, 2000)
-      
-      // Log webhook response if available
-      if (response) {
-        try {
-          const responseText = await response.text()
-          console.log('Webhook response:', responseText)
-        } catch (e) {
-          console.log('Could not read webhook response')
-        }
-      }
-
-    } catch (error) {
-      console.error('Failed to send reply:', error)
-      
-      // Always clear loading state, even on error
-      setSending(false)
-      setSendSuccess(false)
-      
-      // Still try to update Supabase in case message was sent
-      try {
-        const userName = user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email || "Team Member"
-        await supabase
-          .from('interactions')
-          .update({
-            replied_at: new Date().toISOString(),
-            pm_reply_content: replyContent,
-            status: 'replied',
-            assigned_to: userName
-          })
-          .eq('id', messageId)
-          .eq('status', 'pending')
-          .eq('platform', 'telegram')
-        await fetchMessages()
-        alert('Message may have been sent. Please check Telegram. If not, try again.')
-      } catch (updateError) {
-        alert('Failed to send reply. Please try again.')
-      }
+    if (error) {
+      console.error('Supabase update error:', error)
     }
+
+    // Reset UI
+    setReplyText('')
+    setSelectedMessage(null)
+    setSendSuccess(true)
+
+    await fetchMessages()
+
+    setTimeout(() => setSendSuccess(false), 2000)
+  } catch (error) {
+    console.error('Failed to send reply:', error)
+    alert('Failed to send reply. Please try again.')
+  } finally {
+    setSending(false)
   }
+}
 
 
   // Handle edit reply
